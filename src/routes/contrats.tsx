@@ -1,7 +1,7 @@
 import { useSearchParams } from "react-router-dom";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useMemo, useState, useEffect, useRef } from "react";
-import { Plus, AlertTriangle, FileDown, FileSignature, Search, Trash2, X } from "lucide-react";
+import { Fragment, useMemo, useState, useEffect, useRef } from "react";
+import { Plus, AlertTriangle, FileDown, FileSignature, Search, Trash2, Users, X } from "lucide-react";
 import { Controller, useFieldArray, useForm } from "react-hook-form";
 import { z } from "zod";
 import {
@@ -18,7 +18,12 @@ import {
   useContrats,
 } from "@/features/contrats/api/use-contrats";
 import { exportMaintenanceContractPDF } from "@/features/contrats/maintenance-contract-pdf";
-import type { Contrat, ContratEntretien, LigneContrat } from "@/features/interface/contrats.type";
+import type {
+  Contrat,
+  ContratEntretien,
+  CreateLigneContratDto,
+  LigneContrat,
+} from "@/features/interface/contrats.type";
 import { MaintenanceContractDialog } from "@/features/contrats/components/MaintenanceContractDialog";
 import {
   DEFAULT_PROFORMA_OPTIONS,
@@ -27,9 +32,13 @@ import {
   LIGNES_ANNEXES_PAR_DEFAUT,
   formatClientReference,
   numeroProforma,
+  objetParDefaut,
   proformaOptionsFromContrat,
   type ProformaOptions,
 } from "@/features/contrats/proforma-pdf";
+import { CataloguePicker } from "@/features/catalogue/components/CataloguePicker";
+import { FactureButton } from "@/features/factures/components/FactureButton";
+import { FactureDevisDialog } from "@/features/factures/components/FactureDialog";
 import { FieldError } from "@/components/PhoneField";
 import { getApiErrorMessage } from "@/lib/api/client";
 import { daysUntil, formatDate, formatFCFA } from "@/lib/formatters";
@@ -65,6 +74,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { toast } from "sonner";
+import { entrepriseClient, nomClient } from "@/features/clients/nom";
+import { LigneGroupeClient } from "@/features/clients/components/LigneGroupeClient";
+import { devisARecapituler, exportRecapDevis } from "@/features/clients/recapitulatif-pdf";
+import { regrouperParClient } from "@/features/clients/regrouper";
+import { REGLEMENT_LABEL, reglementDevis, type Reglement } from "@/features/contrats/reglement";
 import { useClient, useClients } from "@/features/clients/api/use-client";
 import { StatutContrat, TypeContrat} from "@/features/interface/enum";
 
@@ -82,6 +96,7 @@ const contratFormSchema = z.object({
     (value) => TYPES.includes(value as ContratType),
     "Type de contrat invalide",
   ),
+  objet: z.string().trim().max(300, "L'objet est limité à 300 caractères"),
   service: z.custom<ServiceType>(
     (value) => SERVICES.includes(value as ServiceType),
     "Service invalide",
@@ -119,6 +134,8 @@ export function ContratsPage() {
   const [detailId, setDetailId] = useState<string | null>(null);
   const [contratEntretienId, setContratEntretienId] = useState<string | null>(null);
   const contratEntretien = contrats.find((c) => c.id === contratEntretienId);
+  const [aFacturerId, setAFacturerId] = useState<string | null>(null);
+  const aFacturer = contrats.find((c) => c.id === aFacturerId);
   const [searchParams] = useSearchParams();
   const openContratId = searchParams.get("open");
 
@@ -148,24 +165,32 @@ export function ContratsPage() {
   const [statutFiltre, setStatutFiltre] = useState<ContratStatut | "TOUS">("TOUS");
   const [typeFiltre, setTypeFiltre] = useState<ContratType | "TOUS">("TOUS");
   const [echeanceSeule, setEcheanceSeule] = useState(false);
+  const [reglementFiltre, setReglementFiltre] = useState<Reglement | "TOUS">("TOUS");
+  const [parClient, setParClient] = useState(false);
   const filtresActifs =
-    search.trim() !== "" || statutFiltre !== "TOUS" || typeFiltre !== "TOUS" || echeanceSeule;
+    search.trim() !== "" ||
+    statutFiltre !== "TOUS" ||
+    typeFiltre !== "TOUS" ||
+    reglementFiltre !== "TOUS" ||
+    echeanceSeule;
 
   const resetFiltres = () => {
     setSearch("");
     setStatutFiltre("TOUS");
     setTypeFiltre("TOUS");
     setEcheanceSeule(false);
+    setReglementFiltre("TOUS");
   };
 
   const clientDe = (c: (typeof contrats)[number]) => {
     const client = clientsById.get(c.clientId) ?? c.client;
-    return { nom: client?.name || "", entreprise: client?.companyName || "" };
+    return { nom: client?.name || "", entreprise: entrepriseClient(client) };
   };
 
   const filtered = sorted.filter((c) => {
     if (statutFiltre !== "TOUS" && c.statut !== statutFiltre) return false;
     if (typeFiltre !== "TOUS" && c.type !== typeFiltre) return false;
+    if (reglementFiltre !== "TOUS" && reglementDevis(c) !== reglementFiltre) return false;
     if (echeanceSeule) {
       const j = c.dateEcheance ? daysUntil(c.dateEcheance) : -1;
       if (!(j >= 0 && j <= 30 && c.statut !== "RESILIE" && c.statut !== "BROUILLON")) return false;
@@ -180,11 +205,17 @@ export function ContratsPage() {
       c.type,
       c.statut,
       proformaOptionsFromContrat(c).service,
+      c.objet,
       String(c.montant),
     ]
       .filter(Boolean)
       .some((v) => String(v).toLocaleLowerCase("fr-FR").includes(q));
   });
+
+  // Sans regroupement, un seul groupe sans en-tête : le tableau garde le même rendu.
+  const groupes = parClient
+    ? regrouperParClient(filtered, (c) => clientsById.get(c.clientId) ?? c.client)
+    : [{ clientId: "", client: undefined, documents: filtered }];
 
   return (
     <div className="p-6 lg:p-8">
@@ -243,6 +274,30 @@ export function ContratsPage() {
               ))}
             </SelectContent>
           </Select>
+          <Select
+            value={reglementFiltre}
+            onValueChange={(v) => setReglementFiltre(v as Reglement | "TOUS")}
+          >
+            <SelectTrigger className="w-48">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="TOUS">Tous les règlements</SelectItem>
+              {(Object.keys(REGLEMENT_LABEL) as Reglement[]).map((r) => (
+                <SelectItem key={r} value={r}>
+                  {REGLEMENT_LABEL[r]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Button
+            type="button"
+            variant={parClient ? "default" : "outline"}
+            aria-pressed={parClient}
+            onClick={() => setParClient((v) => !v)}
+          >
+            <Users className="mr-1.5 h-4 w-4" /> Regrouper par client
+          </Button>
           <Button
             type="button"
             variant={echeanceSeule ? "default" : "outline"}
@@ -284,68 +339,94 @@ export function ContratsPage() {
                 </TableCell>
               </TableRow>
             )}
-            {filtered.map((c) => {
-              const { nom, entreprise } = clientDe(c);
-              const j =c.dateEcheance ? daysUntil(c.dateEcheance) : -1;
-              const alerte =
-                j >= 0 && j <= 30 && c.statut !== "RESILIE" && c.statut !== "BROUILLON";
+            {groupes.map(({ clientId, client, documents }) => {
+              const duClient = contrats.filter((c) => c.clientId === clientId);
+              const total = devisARecapituler(duClient).reduce((t, c) => t + c.montant, 0);
               return (
-                <TableRow key={c.id} onClick={() => setDetailId(c.id)} className="cursor-pointer">
-                  <TableCell className="whitespace-nowrap font-mono text-xs">
-                    {numeroProforma(c, contrats)}
-                  </TableCell>
-                  <TableCell>
-                    <div className="font-medium">{nom || "-"}</div>
-                    {entreprise && (
-                      <div className="text-xs text-muted-foreground">{entreprise}</div>
-                    )}
-                  </TableCell>
-                  <TableCell className="text-xs">{c.type}</TableCell>
-                  <TableCell className="text-xs">{proformaOptionsFromContrat(c).service || "-"}</TableCell>
-                  <TableCell className="text-right font-mono text-xs">
-                    {formatFCFA(c.montant)}
-                  </TableCell>
-                  <TableCell className="text-xs">{formatDate(c.dateSignature)}</TableCell>
-                  <TableCell className="text-xs">
-                    <div className="flex items-center gap-1.5">
-                      {c.dateEcheance ? formatDate(c.dateEcheance) : "-"}
-                      {alerte && (
-                        <Badge
-                          variant="outline"
-                          className="bg-warning/15 text-warning border-warning/30 text-[10px]"
-                        >
-                          <AlertTriangle className="h-2.5 w-2.5 mr-0.5" />
-                          {j}j
-                        </Badge>
-                      )}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    <Badge variant="outline" className={STATUT_STYLE[c.statut]}>
-                      {c.statut}
-                    </Badge>
-                  </TableCell>
-                  <TableCell className="text-right" onClick={(event) => event.stopPropagation()}>
-                    <div className="flex justify-end gap-1.5">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setDetailId(c.id)}
-                        title="Ouvrir le devis pour l'exporter en PDF"
-                      >
-                        <FileDown className="mr-1 h-3.5 w-3.5" /> Devis
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => setContratEntretienId(c.id)}
-                        title="Générer le contrat d'entretien en PDF"
-                      >
-                        <FileSignature className="mr-1 h-3.5 w-3.5" /> Contrat
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
+                <Fragment key={clientId}>
+                  {parClient && (
+                    <LigneGroupeClient
+                      client={client}
+                      colSpan={9}
+                      resume={`${documents.length} devis affiché(s) sur ${duClient.length} · total hors résiliés : ${formatFCFA(total)}`}
+                      onRecapitulatif={
+                        devisARecapituler(duClient).length > 0
+                          ? () => exportRecapDevis(client, duClient, contrats)
+                          : undefined
+                      }
+                    />
+                  )}
+                  {documents.map((c) => {
+                    const { nom, entreprise } = clientDe(c);
+                    const j =c.dateEcheance ? daysUntil(c.dateEcheance) : -1;
+                    const alerte =
+                      j >= 0 && j <= 30 && c.statut !== "RESILIE" && c.statut !== "BROUILLON";
+                    return (
+                      <TableRow key={c.id} onClick={() => setDetailId(c.id)} className="cursor-pointer">
+                        <TableCell className="whitespace-nowrap font-mono text-xs">
+                          {numeroProforma(c, contrats)}
+                        </TableCell>
+                        <TableCell>
+                          <div className="font-medium">{nom || "-"}</div>
+                          {entreprise && (
+                            <div className="text-xs text-muted-foreground">{entreprise}</div>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-xs">{c.type}</TableCell>
+                        <TableCell className="text-xs">{proformaOptionsFromContrat(c).service || "-"}</TableCell>
+                        <TableCell className="text-right font-mono text-xs">
+                          {formatFCFA(c.montant)}
+                        </TableCell>
+                        <TableCell className="text-xs">{formatDate(c.dateSignature)}</TableCell>
+                        <TableCell className="text-xs">
+                          <div className="flex items-center gap-1.5">
+                            {c.dateEcheance ? formatDate(c.dateEcheance) : "-"}
+                            {alerte && (
+                              <Badge
+                                variant="outline"
+                                className="bg-warning/15 text-warning border-warning/30 text-[10px]"
+                              >
+                                <AlertTriangle className="h-2.5 w-2.5 mr-0.5" />
+                                {j}j
+                              </Badge>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant="outline" className={STATUT_STYLE[c.statut]}>
+                            {c.statut}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-right" onClick={(event) => event.stopPropagation()}>
+                          <div className="flex justify-end gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setDetailId(c.id)}
+                              title="Ouvrir le devis pour l'exporter en PDF"
+                            >
+                              <FileDown className="mr-1 h-3.5 w-3.5" /> Devis
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => setContratEntretienId(c.id)}
+                              title="Générer le contrat d'entretien en PDF"
+                            >
+                              <FileSignature className="mr-1 h-3.5 w-3.5" /> Contrat
+                            </Button>
+                            <FactureButton
+                              size="sm"
+                              factures={c.factures}
+                              disabled={c.statut === "RESILIE" || c.montant <= 0}
+                              onFacturer={() => setAFacturerId(c.id)}
+                            />
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </Fragment>
               );
             })}
           </TableBody>
@@ -366,6 +447,12 @@ export function ContratsPage() {
             source={contratEntretien}
             onClose={() => setContratEntretienId(null)}
           />
+        )}
+      </Dialog>
+
+      <Dialog open={!!aFacturer} onOpenChange={(o) => !o && setAFacturerId(null)}>
+        {aFacturer && (
+          <FactureDevisDialog contrat={aFacturer} onClose={() => setAFacturerId(null)} />
         )}
       </Dialog>
     </div>
@@ -396,6 +483,7 @@ function ContratDetail({
     prixUnitaire: 0,
   });
   const [openMaintenance, setOpenMaintenance] = useState(false);
+  const [openFacture, setOpenFacture] = useState(false);
   const { entretiens } = useContratEntretiens(id);
   const [proforma, setProforma] = useState<ProformaOptions | null>(null);
   const proformaRef = useRef<ProformaOptions | null>(null);
@@ -417,6 +505,7 @@ function ContratDetail({
   const enregistrerProforma = async (options = proforma) => {
     if (!contrat || !options) return true;
     const patch: Partial<Contrat> = {};
+    if (options.objet.trim() !== (contrat.objet ?? "")) patch.objet = options.objet.trim();
     if (options.service !== (contrat.service ?? "")) patch.service = options.service || null;
     if (options.conditions !== (contrat.conditionsPaiement ?? ""))
       patch.conditionsPaiement = options.conditions;
@@ -431,10 +520,30 @@ function ContratDetail({
     }
   };
 
+  /** Ajoute les produits l'un après l'autre pour garder leur ordre. */
+  const ajouterProduits = async (produits: CreateLigneContratDto[]) => {
+    let ajoutes = 0;
+    try {
+      for (const p of produits) {
+        await addLigne(id, p.designation, p.quantite, p.prixUnitaire);
+        ajoutes += 1;
+      }
+      toast.success(`${ajoutes} produit(s) ajouté(s) au devis`);
+    } catch (error) {
+      toast.error(getApiErrorMessage(error, "L'ajout des produits a échoué."), {
+        // Évite de rajouter en double les produits déjà passés.
+        description:
+          ajoutes > 0
+            ? `${ajoutes} produit(s) sur ${produits.length} déjà ajouté(s) au devis.`
+            : undefined,
+      });
+    }
+  };
+
   if (!contrat || !proforma) return null;
 
   const client = linkedClient ?? contrat.client;
-  const clientName = client?.companyName || client?.name || "Client non renseigné";
+  const clientName = nomClient(client) || "Client non renseigné";
   const contratWithClient = { ...contrat, client };
   const j = daysUntil(contrat.dateEcheance);
   return (
@@ -599,6 +708,7 @@ function ContratDetail({
           </Button>
         </div>
         <div className="flex flex-wrap items-center gap-2 mt-2">
+          <CataloguePicker onAjouter={(produits) => void ajouterProduits(produits)} />
           <span className="text-xs text-muted-foreground">Lignes types :</span>
           {LIGNES_ANNEXES_PAR_DEFAUT.map((description) => (
             <Button
@@ -618,6 +728,17 @@ function ContratDetail({
 
       <div className="space-y-3 rounded-lg border p-4">
         <div className="text-sm font-medium">Impression du proforma</div>
+        <div>
+          <Label htmlFor="proforma-objet">Objet (facultatif)</Label>
+          <Input
+            id="proforma-objet"
+            maxLength={300}
+            value={proforma.objet}
+            placeholder={objetParDefaut(contrat.type, proforma.service)}
+            onChange={(e) => updateProforma({ objet: e.target.value })}
+            onBlur={() => void enregistrerProforma()}
+          />
+        </div>
         <div>
           <Label>Service</Label>
           <Select
@@ -674,6 +795,21 @@ function ContratDetail({
         </Button>
       </div>
 
+      <div className="flex flex-col gap-3 rounded-lg border border-primary/20 bg-primary/5 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <div className="text-sm font-medium">Facturation</div>
+          <div className="text-xs text-muted-foreground">
+            Le client et les lignes du devis seront repris dans la facture.
+          </div>
+        </div>
+        <FactureButton
+          libelle="Convertir en facture"
+          factures={contrat.factures}
+          disabled={contrat.statut === "RESILIE" || contrat.montant <= 0}
+          onFacturer={() => setOpenFacture(true)}
+        />
+      </div>
+
       {entretiens.length > 0 && (
         <EntretiensList entretiens={entretiens} clientName={clientName} client={client} />
       )}
@@ -715,6 +851,22 @@ function ContratDetail({
           />
         )}
       </Dialog>
+
+      <Dialog open={openFacture} onOpenChange={setOpenFacture}>
+        {openFacture && (
+          // Les textes affichés à l'écran, même si leur enregistrement est encore en cours.
+          <FactureDevisDialog
+            contrat={{
+              ...contratWithClient,
+              objet: proforma.objet.trim(),
+              service: proforma.service || null,
+              conditionsPaiement: proforma.conditions,
+              notes: proforma.notes,
+            }}
+            onClose={() => setOpenFacture(false)}
+          />
+        )}
+      </Dialog>
     </DialogContent>
   );
 }
@@ -748,6 +900,7 @@ function NewContratDialog({ onClose }: { onClose: () => void }) {
     defaultValues: {
      clientId : "",
      type: TypeContrat.INSTALLATION_PONCTUELLE,
+      objet: "",
       service: "VIDÉOSURVEILLANCE",
       dureeMois: 12,
       statut: StatutContrat.BROUILLON,
@@ -765,12 +918,30 @@ function NewContratDialog({ onClose }: { onClose: () => void }) {
     fields: lignes,
     insert: insertLigne,
     remove: removeLigne,
+    replace: replaceLignes,
   } = useFieldArray({ control, name: "lignes" });
   const lignesValues = watch("lignes");
   const total = lignesValues.reduce(
     (somme, ligne) => somme + (ligne.quantite || 0) * (ligne.prixUnitaire || 0),
     0,
   );
+
+  /** Produits du catalogue placés avant les consommables et la pose ; les lignes vides sont retirées. */
+  const ajouterProduits = (produits: CreateLigneContratDto[]) => {
+    const remplies = lignesValues.filter((ligne) => ligne.description.trim() !== "");
+    const indexAnnexe = remplies.findIndex((ligne) => estLigneAnnexe(ligne.description));
+    const position = indexAnnexe === -1 ? remplies.length : indexAnnexe;
+    replaceLignes([
+      ...remplies.slice(0, position),
+      ...produits.map(({ designation, quantite, prixUnitaire }) => ({
+        description: designation,
+        quantite,
+        prixUnitaire,
+      })),
+      ...remplies.slice(position),
+    ]);
+    clearErrors("lignes");
+  };
 
   const submit = async (values: ContratFormValues) => {
     clearErrors("root.server");
@@ -800,6 +971,7 @@ function NewContratDialog({ onClose }: { onClose: () => void }) {
   dateSignature: now.toISOString(),
   dateEcheance: echeance.toISOString(),
   dureeMois: values.dureeMois,
+  objet: values.objet || undefined,
   service: values.service,
   conditionsPaiement: DEFAULT_PROFORMA_OPTIONS.conditions,
   notes: DEFAULT_PROFORMA_OPTIONS.notes,
@@ -855,6 +1027,22 @@ function NewContratDialog({ onClose }: { onClose: () => void }) {
   )}
 />
             <FieldError message={errors.clientId?.message} />
+          </div>
+          <div className="col-span-2">
+            <Label htmlFor="devis-objet">Objet (facultatif)</Label>
+            <Controller
+              name="objet"
+              control={control}
+              render={({ field }) => (
+                <Input
+                  {...field}
+                  id="devis-objet"
+                  placeholder={objetParDefaut(watch("type"), watch("service"))}
+                  aria-invalid={!!errors.objet}
+                />
+              )}
+            />
+            <FieldError message={errors.objet?.message} />
           </div>
           <div>
             <Label>Type</Label>
@@ -945,24 +1133,27 @@ function NewContratDialog({ onClose }: { onClose: () => void }) {
         <div className="mt-2">
           <div className="flex items-center justify-between mb-2">
             <Label>Lignes du devis</Label>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                // Nouvelle ligne juste au-dessus des consommables / de la pose
-                const indexAnnexe = lignesValues.findIndex((ligne) =>
-                  estLigneAnnexe(ligne.description ?? ""),
-                );
-                insertLigne(indexAnnexe === -1 ? lignesValues.length : indexAnnexe, {
-                  description: "",
-                  quantite: 1,
-                  prixUnitaire: 0,
-                });
-              }}
-            >
-              <Plus className="h-3.5 w-3.5 mr-1" /> Ajouter une ligne
-            </Button>
+            <div className="flex gap-2">
+              <CataloguePicker onAjouter={ajouterProduits} />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  // Nouvelle ligne juste au-dessus des consommables / de la pose
+                  const indexAnnexe = lignesValues.findIndex((ligne) =>
+                    estLigneAnnexe(ligne.description ?? ""),
+                  );
+                  insertLigne(indexAnnexe === -1 ? lignesValues.length : indexAnnexe, {
+                    description: "",
+                    quantite: 1,
+                    prixUnitaire: 0,
+                  });
+                }}
+              >
+                <Plus className="h-3.5 w-3.5 mr-1" /> Ajouter une ligne
+              </Button>
+            </div>
           </div>
           <div className="rounded-md border overflow-hidden">
             <div className="grid grid-cols-[1fr_80px_130px_130px_36px] gap-2 px-3 py-2 bg-muted/50 text-[11px] uppercase tracking-wide text-muted-foreground font-medium">
@@ -1176,8 +1367,8 @@ function EntretiensList({
     exportMaintenanceContractPDF({
       title: e.titre,
       clientName,
-      clientRepresentative: client?.companyName ? client.name : undefined,
-      clientAddress: e.siteDescription || client?.address,
+      clientRepresentative: entrepriseClient(client) ? client?.name : undefined,
+      clientAddress: e.siteDescription || client?.address || undefined,
       service: e.service,
       siteDescription: e.siteDescription ?? "",
       frequency: e.frequence,

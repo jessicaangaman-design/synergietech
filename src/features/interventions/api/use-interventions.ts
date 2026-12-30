@@ -1,5 +1,6 @@
 import useSWR, { useSWRConfig } from "swr";
 
+import { entrepriseClient } from "@/features/clients/nom";
 import { apiRequest } from "@/lib/api/client";
 import { apiEndpoints } from "@/lib/api/endpoints";
 import { extractList, type ListResponse } from "@/lib/api/list-response";
@@ -10,6 +11,7 @@ import type {
   ApiInterventionWithRelations,
   CreateInterventionDto,
   EndInterventionDto,
+  HistoriqueIntervention,
   UpdateInterventionDto,
 } from "@/features/interface/intervention.type";
 
@@ -40,7 +42,7 @@ function toUiIntervention(intervention: ApiInterventionWithRelations): Intervent
     id: intervention.id,
     contratId: intervention.contratId ?? undefined,
     clientNom: intervention.client?.name ?? "",
-    clientEntreprise: intervention.client?.companyName ?? undefined,
+    clientEntreprise: entrepriseClient(intervention.client) || undefined,
     createdAt: intervention.createdAt,
     type: typeInt[intervention.type] ?? "INSTALLATION",
     technicien: intervention.technicien?.name ?? "Non assigné",
@@ -50,6 +52,7 @@ function toUiIntervention(intervention: ApiInterventionWithRelations): Intervent
     description: intervention.description ?? "",
     rapport: intervention.rapport ?? undefined,
     materielRemplace: intervention.materielRemplace,
+    factures: intervention.factures,
   };
 }
 
@@ -76,12 +79,23 @@ export function useIntervention(id?: string) {
   };
 }
 
+/** Journal de toutes les interventions, réservé à l'administration (le plus récent en premier). */
+export function useHistoriqueInterventions() {
+  const { data, error, isLoading } = useSWR<ListResponse<HistoriqueIntervention>>(
+    apiEndpoints.historiqueInterventions,
+    apiRequest,
+  );
+
+  return { historique: extractList(data), error, isLoading };
+}
+
 export function useInterventionActions() {
   const { mutate } = useSWRConfig();
 
   const refresh = (id?: string) =>
     Promise.all([
       mutate(apiEndpoints.interventions),
+      mutate(apiEndpoints.historiqueInterventions),
       id ? mutate(apiEndpoints.intervention(id)) : Promise.resolve(),
     ]);
 

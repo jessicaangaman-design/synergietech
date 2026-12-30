@@ -1,3 +1,4 @@
+import type { FactureResume } from "./facture.type";
 import { StatutIntervention, TypeIntervention } from "./enum";
 
 export interface APIintervention {
@@ -18,6 +19,25 @@ export interface APIintervention {
 export interface ApiInterventionWithRelations extends APIintervention {
   client?: { id: string; name: string; companyName?: string | null } | null;
   technicien?: { id: string; name: string } | null;
+  factures?: FactureResume[];
+}
+
+/** Création, changement de statut ou modification du rapport d'une intervention. */
+export interface HistoriqueIntervention {
+  id: string;
+  interventionId: string;
+  /** null à la création ; égal au nouveau statut si seul le rapport a changé. */
+  ancienStatut: StatutIntervention | null;
+  nouveauStatut: StatutIntervention;
+  rapport: string | null;
+  auteurNom: string | null;
+  createdAt: string;
+  intervention: {
+    type: TypeIntervention;
+    dateHeurePrevue: string;
+    client: { id: string; name: string; companyName: string | null };
+    technicien: { id: string; name: string } | null;
+  };
 }
 
 export interface CreateInterventionDto {

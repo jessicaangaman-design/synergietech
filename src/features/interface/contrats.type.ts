@@ -1,4 +1,5 @@
 import type { Client } from "./client.type";
+import type { FactureResume } from "./facture.type";
 import { MotifResiliation, StatutContrat, TypeContrat } from "./enum";
 
 export interface LigneContrat {
@@ -31,6 +32,7 @@ export interface Contrat {
   numero?: string | null;
 
   /** Options du proforma, enregistrées en base. */
+  objet?: string | null;
   service?: string | null;
   conditionsPaiement?: string | null;
   notes?: string | null;
@@ -42,6 +44,7 @@ export interface Contrat {
 
   client?: Client;
   lignes?: LigneContrat[];
+  factures?: FactureResume[];
 }
 
 export interface CreateContratDto {
@@ -55,6 +58,7 @@ export interface CreateContratDto {
   dateEcheance?: string;
   dureeMois?: number;
 
+  objet?: string;
   service?: string;
   conditionsPaiement?: string;
   notes?: string;
